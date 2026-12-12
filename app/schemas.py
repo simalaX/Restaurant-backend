@@ -138,6 +138,7 @@ class StatsOut(ApiModel):
     sales_today_kes: int
     orders_today: int
     total_customers: int
+    customers_today: int
     new_customers: int
     returning_customers: int
     retention_rate: int

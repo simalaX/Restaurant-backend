@@ -5,11 +5,10 @@ from dotenv import load_dotenv
 from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, JSON, String, Text, create_engine
 from sqlalchemy.orm import declarative_base, relationship, sessionmaker
 
-DOCUMENTS_DIR = Path(__file__).resolve().parents[2]
-FRONTEND_DIR = DOCUMENTS_DIR / "restaurant-frontend"
-load_dotenv(FRONTEND_DIR / ".env.local")
+BACKEND_DIR = Path(__file__).resolve().parents[1]
+load_dotenv(BACKEND_DIR / ".env")
 
-DATA_DIR = Path(__file__).resolve().parents[1] / "data"
+DATA_DIR = BACKEND_DIR / "data"
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{(DATA_DIR / 'restaurant.db').as_posix()}")
 if DATABASE_URL.startswith("postgres://"):

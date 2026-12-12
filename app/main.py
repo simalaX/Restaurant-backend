@@ -483,6 +483,12 @@ def get_analytics(
     )
     sales = sum(order.total_kes for order in orders)
     total_customers = db.query(func.count(Customer.id)).scalar() or 0
+    customers_today = (
+        db.query(func.count(Customer.id))
+        .filter(Customer.last_visit == today)
+        .scalar()
+        or 0
+    )
     new_customers = db.query(func.count(Customer.id)).filter(Customer.first_visit == today).scalar() or 0
     returning_customers = (
         db.query(func.count(Customer.id))
@@ -494,9 +500,10 @@ def get_analytics(
         "sales_today_kes": sales,
         "orders_today": len(orders),
         "total_customers": total_customers,
+        "customers_today": customers_today,
         "new_customers": new_customers,
         "returning_customers": returning_customers,
-        "retention_rate": round(returning_customers * 100 / total_customers) if total_customers else 0,
+        "retention_rate": round(returning_customers * 100 / customers_today) if customers_today else 0,
         "average_order_kes": round(sales / len(orders)) if orders else 0,
     }
 
