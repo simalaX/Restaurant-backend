@@ -148,6 +148,7 @@ class CustomerCreate(ApiModel):
     name: str = Field(default="", max_length=120)
     phone: str = Field(min_length=9, max_length=40)
     email: str = Field(default="", max_length=254)
+    birthday: str = Field(default="", max_length=10)
     marketing_consent: bool = False
 
 

@@ -1,8 +1,9 @@
 import os
 import re
 import secrets
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from uuid import uuid4
+from zoneinfo import ZoneInfo
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from sqlalchemy import func, inspect, text
@@ -61,6 +62,7 @@ from .security import (
 
 DEFAULT_RESTAURANT_SLUG = "lakeside-kitchen"
 IS_PRODUCTION = os.getenv("APP_ENV", "development").lower() == "production"
+BUSINESS_TIMEZONE = ZoneInfo(os.getenv("BUSINESS_TIMEZONE", "Africa/Nairobi"))
 RECOMMENDED_MENU_CATEGORIES = (
     "Breakfast & Brunch",
     "Starters & Soups",
@@ -115,6 +117,19 @@ app = FastAPI(
     docs_url=None if IS_PRODUCTION else "/docs",
     redoc_url=None if IS_PRODUCTION else "/redoc",
 )
+
+
+def business_today() -> date:
+    return datetime.now(BUSINESS_TIMEZONE).date()
+
+
+def business_day_utc_bounds(day: date) -> tuple[datetime, datetime]:
+    start = datetime.combine(day, time.min, tzinfo=BUSINESS_TIMEZONE)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=BUSINESS_TIMEZONE)
+    return (
+        start.astimezone(timezone.utc).replace(tzinfo=None),
+        end.astimezone(timezone.utc).replace(tzinfo=None),
+    )
 
 
 def initialize_database() -> None:
@@ -427,10 +442,15 @@ def create_order(body: OrderCreate, db: Session = Depends(get_db)) -> Order:
 
 @app.get("/api/orders", response_model=list[OrderOut])
 def list_orders(
+    today: bool = Query(default=False),
     db: Session = Depends(get_db),
     _: OwnerAccount = Depends(require_owner),
 ) -> list[Order]:
-    return db.query(Order).options(joinedload(Order.lines)).order_by(Order.placed_at.desc()).all()
+    query = db.query(Order).options(joinedload(Order.lines))
+    if today:
+        start, end = business_day_utc_bounds(business_today())
+        query = query.filter(Order.placed_at >= start, Order.placed_at < end)
+    return query.order_by(Order.placed_at.desc()).all()
 
 
 @app.patch("/api/orders/{order_id}/status", response_model=OrderOut)
@@ -454,18 +474,22 @@ def get_analytics(
     db: Session = Depends(get_db),
     _: OwnerAccount = Depends(require_owner),
 ) -> dict[str, int]:
-    today = date.today().isoformat()
-    start = datetime.combine(date.today(), time.min)
-    end = datetime.combine(date.today(), time.max)
+    today = business_today().isoformat()
+    start, end = business_day_utc_bounds(date.fromisoformat(today))
     orders = (
         db.query(Order)
-        .filter(Order.placed_at >= start, Order.placed_at <= end, Order.status != "cancelled")
+        .filter(Order.placed_at >= start, Order.placed_at < end, Order.status != "cancelled")
         .all()
     )
     sales = sum(order.total_kes for order in orders)
     total_customers = db.query(func.count(Customer.id)).scalar() or 0
     new_customers = db.query(func.count(Customer.id)).filter(Customer.first_visit == today).scalar() or 0
-    returning_customers = max(total_customers - new_customers, 0)
+    returning_customers = (
+        db.query(func.count(Customer.id))
+        .filter(Customer.last_visit == today, Customer.first_visit != today)
+        .scalar()
+        or 0
+    )
     return {
         "sales_today_kes": sales,
         "orders_today": len(orders),
@@ -479,10 +503,14 @@ def get_analytics(
 
 @app.get("/api/customers", response_model=list[CustomerOut])
 def list_customers(
+    today: bool = Query(default=False),
     db: Session = Depends(get_db),
     _: OwnerAccount = Depends(require_owner),
 ) -> list[Customer]:
-    return db.query(Customer).order_by(Customer.name, Customer.phone).all()
+    query = db.query(Customer)
+    if today:
+        query = query.filter(Customer.last_visit == business_today().isoformat())
+    return query.order_by(Customer.name, Customer.phone).all()
 
 
 @app.post("/api/customers", response_model=CustomerOut, status_code=201)
@@ -490,7 +518,15 @@ def save_customer(body: CustomerCreate, db: Session = Depends(get_db)) -> Custom
     phone = re.sub(r"\s+", "", body.phone)
     if len(re.sub(r"\D", "", phone)) < 9:
         raise HTTPException(status_code=400, detail="Enter a valid phone number.")
-    today = date.today().isoformat()
+    birthday = body.birthday.strip()
+    if birthday:
+        try:
+            parsed_birthday = date.fromisoformat(birthday)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Enter a valid birthday.")
+        if parsed_birthday > business_today():
+            raise HTTPException(status_code=400, detail="Birthday cannot be in the future.")
+    today = business_today().isoformat()
     customer = db.query(Customer).filter(Customer.phone == phone).first()
     if customer is None:
         customer = Customer(
@@ -506,6 +542,8 @@ def save_customer(body: CustomerCreate, db: Session = Depends(get_db)) -> Custom
         )
     customer.name = body.name.strip()
     customer.email = body.email.strip().lower()
+    if birthday:
+        customer.birthday = birthday
     customer.marketing_consent = body.marketing_consent
     if not customer.first_visit:
         customer.first_visit = today
